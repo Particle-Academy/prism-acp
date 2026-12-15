@@ -3,8 +3,8 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {contracts, reviewReference} from './reference-review.mjs';
 const review = JSON.parse(readFileSync(new URL('./reference-review.json', import.meta.url)));
-const metadata = {'dist-tags': {latest: '0.48.0'}, versions: {'0.25.1': {}, '0.32.0': {}, '0.33.0': {}, '0.33.2': {}, '0.34.0': {}, '0.35.0': {}, '0.36.0': {}, '0.36.1': {}, '0.37.0': {},
-  '0.38.0': {}, '0.39.0': {}, '0.40.0': {}, '0.41.0': {}, '0.41.1': {}, '0.41.2': {}, '0.42.0': {}, '0.43.0': {}, '0.44.0': {}, '0.45.0': {}, '0.46.0': {}, '0.47.0': {}, '0.48.0': {}}};
+const metadata = {'dist-tags': {latest: '0.49.0'}, versions: {'0.25.1': {}, '0.32.0': {}, '0.33.0': {}, '0.33.2': {}, '0.34.0': {}, '0.35.0': {}, '0.36.0': {}, '0.36.1': {}, '0.37.0': {},
+  '0.38.0': {}, '0.39.0': {}, '0.40.0': {}, '0.41.0': {}, '0.41.1': {}, '0.41.2': {}, '0.42.0': {}, '0.43.0': {}, '0.44.0': {}, '0.45.0': {}, '0.46.0': {}, '0.47.0': {}, '0.48.0': {}, '0.49.0': {}}};
 // Independent main-source observations: do not derive truth from the missing list under test.
 const observed = {
   readRateLimits: false, mcpServerStatus: false, appContainerLocal: false, nativeTools: false,
@@ -23,13 +23,14 @@ const observed = {
   turnFailureWireBounds: true, rateLimitReading: false, codexRateLimitWindows: false, claudeRateLimitRejected: false,
   claudeNoticeWindowName: false, planTitlePrefix: false, planGateCaps: true, planHiddenCharRefusal: true,
   externalDriverContract: false, codexListFrameGuard: true, planEntryPriority: true,
+  claudeAccountRateLimits: false,
 };
 test('reports the reviewed partial port honestly', () => {
-  assert.equal(reviewReference(metadata, review, observed), 'PHP behind TS: PARTIAL (38 contracts missing)');
+  assert.equal(reviewReference(metadata, review, observed), 'PHP behind TS: PARTIAL (39 contracts missing)');
   assert.deepEqual(Object.keys(contracts).sort(), Object.keys(observed).sort());
 });
 test('a newer published version refuses even if latest still names the reviewed release', () => {
-  assert.throws(() => reviewReference({...metadata, versions: {...metadata.versions, '0.49.0-alpha.1': {}}}, review, observed), /Unreviewed reference/);
+  assert.throws(() => reviewReference({...metadata, versions: {...metadata.versions, '0.50.0-alpha.1': {}}}, review, observed), /Unreviewed reference/);
 });
 test('a missing contract cannot disappear from the gap list', () => {
   assert.throws(() => reviewReference(metadata, {...review, knownMissing: review.knownMissing.slice(1)}, observed), /Unlisted missing/);
@@ -192,3 +193,19 @@ for (const [contract, gap] of [['codexListFrameGuard', 'G-342'], ['planEntryPrio
     assert.throws(() => reviewReference(metadata, {...review, knownMissing}, observed), /Stale knownMissing/);
   });
 }
+
+test('the previously reviewed 0.48.0 inventory no longer satisfies a 0.49.0 latest', () => {
+  assert.throws(() => reviewReference(metadata, {...review, reviewedLatest: '0.48.0'}, observed), /Latest reference needs a reviewed inventory change/);
+});
+
+test('claudeAccountRateLimits cannot silently disappear from the reviewed 0.49.0 gap inventory', () => {
+  const knownMissing = review.knownMissing.filter(entry => entry.contract !== 'claudeAccountRateLimits');
+  assert.throws(() => reviewReference(metadata, {...review, knownMissing}, observed), /Unlisted missing PHP contract: claudeAccountRateLimits/);
+});
+test('claudeAccountRateLimits is pinned to 0.49.0 and G-394, and cannot stay listed once present', () => {
+  const replace = change => ({...review, knownMissing: review.knownMissing.map(entry => entry.contract === 'claudeAccountRateLimits' ? {...entry, ...change} : entry)});
+  assert.equal(contracts.claudeAccountRateLimits, '0.49.0');
+  assert.throws(() => reviewReference(metadata, replace({since: '0.48.0'}), observed), /Wrong reference release for claudeAccountRateLimits/);
+  assert.throws(() => reviewReference(metadata, replace({gap: 'G-373'}), observed), /Wrong gap citation for claudeAccountRateLimits/);
+  assert.throws(() => reviewReference(metadata, review, {...observed, claudeAccountRateLimits: true}), /Stale knownMissing/);
+});

@@ -23,6 +23,7 @@ export const contracts = Object.freeze({
   turnFailureWireBounds: '0.48.0', rateLimitReading: '0.48.0', codexRateLimitWindows: '0.48.0',
   claudeRateLimitRejected: '0.48.0', claudeNoticeWindowName: '0.48.0', planTitlePrefix: '0.48.0', planGateCaps: '0.48.0',
   planHiddenCharRefusal: '0.48.0', externalDriverContract: '0.48.0', codexListFrameGuard: '0.48.0', planEntryPriority: '0.48.0',
+  claudeAccountRateLimits: '0.49.0',
 });
 
 // Assigned gaps are reviewed alongside release provenance; any numbered placeholder is insufficient.
@@ -42,6 +43,7 @@ const contractGaps = Object.freeze({
   turnFailureWireBounds: 'G-372', rateLimitReading: 'G-373', codexRateLimitWindows: 'G-374', claudeRateLimitRejected: 'G-374',
   claudeNoticeWindowName: 'G-374', planTitlePrefix: 'G-375', planGateCaps: 'G-376', planHiddenCharRefusal: 'G-377',
   externalDriverContract: 'G-378', codexListFrameGuard: 'G-342', planEntryPriority: 'G-362',
+  claudeAccountRateLimits: 'G-394',
 });
 
 function core(version) {
