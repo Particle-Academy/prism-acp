@@ -497,4 +497,5 @@ echo json_encode([
     'externalDriverContract' => sourceMentions('ALLOW_ONCE_OR_DENY', 'askPermission', 'isRetryableKind', 'MAX_RETRY_AFTER_MS'),
     'codexListFrameGuard' => codexListFrameRefused(),
     'planEntryPriority' => planEntryPriorityPresent(),
+    'claudeAccountRateLimits' => publicMethod('Prism\\Acp\\Claude\\ClaudeAccounts', 'readRateLimits') || sourceMentions('get_usage'),
 ], JSON_THROW_ON_ERROR)."\n";
