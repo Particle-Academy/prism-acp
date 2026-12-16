@@ -53,7 +53,9 @@ final class Prompt
 
     /**
      * Check a prompt against what a driver takes and return its blocks. Throws PromptRefused for the FIRST block it
-     * will not send, so nothing is written for a prompt that would arrive incomplete.
+     * will not send -- including a text block or file whose text contains the frame tag of ANY text file in the same
+     * prompt -- so nothing is written for a prompt that would arrive incomplete or with a frame that could be closed
+     * early. Each file's tag is computed before any text is checked.
      *
      * @param  string|list<mixed>  $content
      * @param  list<string>  $accepts
@@ -96,23 +98,41 @@ final class Prompt
                 if ($kind === 'resource-blob' && Js::string($resource, 'blob') === '') {
                     throw new PromptRefused($index, self::describe($block), 'its blob is empty');
                 }
-                if ($kind === 'resource-text' && $resource instanceof \stdClass) {
-                    $text = Js::string($resource, 'text') ?? '';
-                    try {
-                        $tag = self::fileFrameTag($resource);
-                    } catch (\InvalidArgumentException) {
-                        throw new PromptRefused($index, self::describe($block), 'it is not valid UTF-8');
-                    }
-                    if (str_contains($text, $tag)) {
-                        throw new PromptRefused($index, self::describe($block), 'its text contains its own frame tag');
-                    }
-                }
             }
             $checked[] = $block;
+        }
+        // Every file's frame tag, then every text in the prompt against all of them: a text holding any tag of this
+        // prompt -- its own or another file's -- could close that frame early, so the prompt is refused instead.
+        $tags = [];
+        foreach ($checked as $index => $block) {
+            $resource = Js::get($block, 'resource');
+            if (self::blockKind($block) === 'resource-text' && $resource instanceof \stdClass) {
+                try {
+                    $tags[] = self::fileFrameTag($resource);
+                } catch (\InvalidArgumentException) {
+                    throw new PromptRefused($index, self::describe($block), 'it is not valid UTF-8');
+                }
+            }
+        }
+        foreach ($checked as $index => $block) {
+            $text = self::blockKind($block) === 'text' ? Js::string($block, 'text') : Js::string(Js::get($block, 'resource'), 'text');
+            foreach ($tags as $tag) {
+                if ($text !== null && str_contains($text, $tag)) {
+                    throw new PromptRefused($index, self::describe($block), 'its text contains a file frame tag of this prompt');
+                }
+            }
         }
 
         return $checked;
     }
+
+    /**
+     * A digest that replaces SHA-256's, for tests only: a text holding its own tag needs a SHA-256 fixed point, so the
+     * refusal of one can only be reached with the digest pinned. Never set outside a test.
+     *
+     * @var array<'sha256', string>
+     */
+    private static array $pinnedDigest = [];
 
     /** What is escaped in a header attribute: everything but printable ASCII, and `"`, `&`, `<`, `>` within it. */
     private const FILE_HEADER_ESCAPES = '/[^\x20\x21\x23-\x25\x27-\x3B\x3D\x3F-\x7E]/u';
@@ -131,6 +151,8 @@ final class Prompt
      *
      * - `H` is {@see self::fileFrameTag()}: 32 lowercase hex digits of SHA-256 over the uri, the type and the text. A
      *   text cannot contain `file-H` without containing its own digest; if it ever does, it is refused, not framed.
+     * - Across a prompt, {@see self::blocks()} refuses any text block or file whose text contains the frame tag of ANY
+     *   file in the same prompt, so each `</file-H>` the model reads occurs exactly once, as the last line of its frame.
      * - Header attributes: printable ASCII is kept except `"` `&` `<` `>`, which become `&quot;` `&amp;` `&lt;`
      *   `&gt;`; EVERY other code point becomes `&#xHEX;`, uppercase hex without leading zeros. A `mimeType` that is
      *   not a string is left out, as an absent one is.
@@ -191,8 +213,9 @@ final class Prompt
         hash_update($hash, $mime === null ? "\x00" : "\x01".pack('J', strlen($mime)).$mime);
         hash_update($hash, pack('J', strlen($text)));
         hash_update($hash, $text);
+        $digest = hash_final($hash);
 
-        return 'file-'.substr(hash_final($hash), 0, 32);
+        return 'file-'.substr(self::$pinnedDigest['sha256'] ?? $digest, 0, 32);
     }
 
     private static function fileHeaderValue(string $value): string
@@ -225,8 +248,14 @@ final class Prompt
         }
         $resource = Js::get($block, 'resource');
         $mime = Js::string($block, 'mimeType') ?? Js::string($resource, 'mimeType');
-        $type = Js::string($block, 'type') ?? 'untyped';
+        $type = self::oneLine(Js::string($block, 'type') ?? 'untyped');
 
-        return $mime === null ? $type : "{$type} {$mime}";
+        return $mime === null ? $type : $type.' '.self::oneLine($mime);
+    }
+
+    /** The sender's words in a refusal, written as the frame header writes them: one line of plain ASCII. */
+    private static function oneLine(string $value): string
+    {
+        return self::fileHeaderValue(mb_check_encoding($value, 'UTF-8') ? $value : mb_scrub($value, 'UTF-8'));
     }
 }
