@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `Prompt::fileAsText` (used by the Claude and Codex drivers for an embedded text file) now frames the file as `<file uri="..." mimeType="...">`, its text, and `</file>`, matching the TypeScript reference byte for byte. The uri and type are quoted attributes kept as printable ASCII (`"` `&` `<` `>` as `&quot;` `&amp;` `&lt;` `&gt;`, every other code point as `&#xHEX;`). In the text, `<` is written `&lt;`, an `&` followed by `#` or an ASCII letter is written `&amp;`, and a listed set of characters that read as `<` is written `&#xHEX;`; everything else is kept. A `mimeType` that is not a string is omitted. Text, uri or type that is not valid UTF-8 is refused with `InvalidArgumentException`.
+
+### Breaking changes
+
+- The prompt text a model receives for an embedded text file changes format, from `<file URI (MIME)>` to `<file uri="URI" mimeType="MIME">`, and file text containing `<` or the characters above now carries character references. Consumers that parse or snapshot that text must update. No PHP API signatures change.
+
 ## 0.2.0
 
 ### Security

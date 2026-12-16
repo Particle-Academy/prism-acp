@@ -104,15 +104,78 @@ final class Prompt
     }
 
     /**
-     * A text file as prompt text: its uri and type on an opening line, then its text, then a closing line, so the
-     * model can tell where the file starts and ends and which file it is.
+     * What is escaped in a file's text: `<`, an `&` that starts something entity-shaped, and the characters a model may
+     * read as `<` besides `<` itself -- Unicode's confusables for `<` (U+02C2, U+1438, U+16B2, U+2039, U+276E,
+     * U+1D236), its compatibility forms (U+FE64 small, U+FF1C fullwidth), the angle brackets (U+2329, U+276C, U+27E8,
+     * U+29FC, U+3008), and the invisible tag characters U+E0000..U+E007F, which spell ASCII without showing anything.
+     * Spelled out code point by code point, identically to the TypeScript reference and the Python port.
+     */
+    private const FILE_TEXT_ESCAPES = '/<|&(?=[#A-Za-z])|[\x{02C2}\x{1438}\x{16B2}\x{2039}\x{2329}\x{276C}\x{276E}\x{27E8}\x{29FC}\x{3008}\x{FE64}\x{FF1C}\x{1D236}\x{E0000}-\x{E007F}]/u';
+
+    /** What is escaped in a header attribute: everything but printable ASCII, and `"`, `&`, `<`, `>` within it. */
+    private const FILE_HEADER_ESCAPES = '/[^\x20\x21\x23-\x25\x27-\x3B\x3D\x3F-\x7E]/u';
+
+    /**
+     * A text file as prompt text, framed so the model can tell where the file starts and ends and which file it is:
+     *
+     *     <file uri="file:///work/notes.md" mimeType="text/markdown">
+     *     ...the file's text...
+     *     </file>
+     *
+     * The uri, the type and the text are chosen by whoever supplied the file, so none of them may end the frame or
+     * open another one. The frame's own `<file` and `</file>` are the ONLY two tags in the output, whatever the input.
+     * The bytes are identical to the TypeScript reference's `fileAsText`.
+     *
+     * - Header attributes (uri, mimeType): printable ASCII is kept except `"` `&` `<` `>`, which become `&quot;`
+     *   `&amp;` `&lt;` `&gt;`; EVERY other code point becomes `&#xHEX;`. The header is one line of plain ASCII.
+     * - Body: `<` becomes `&lt;`; `&` becomes `&amp;` when the next character is `#` or an ASCII letter; and each
+     *   character a model may read as `<` (FILE_TEXT_ESCAPES) becomes `&#xHEX;`. Everything else is kept as written.
+     * - A `mimeType` that is not a string is left out, as an absent one is.
+     *
+     * Hex is uppercase, without leading zeros. Text that is not valid UTF-8 is refused: it cannot be framed as text.
      */
     public static function fileAsText(\stdClass $resource): string
     {
         $mime = Js::string($resource, 'mimeType');
-        $label = $mime === null ? '' : " ({$mime})";
+        $type = $mime === null ? '' : ' mimeType="'.self::fileHeaderValue($mime).'"';
 
-        return '<file '.Js::string($resource, 'uri').$label.">\n".Js::string($resource, 'text')."\n</file>";
+        return '<file uri="'.self::fileHeaderValue(Js::string($resource, 'uri') ?? '').'"'.$type.">\n"
+            .self::fileBodyText(Js::string($resource, 'text') ?? '')."\n</file>";
+    }
+
+    private static function hexRef(string $character): string
+    {
+        return '&#x'.strtoupper(dechex((int) mb_ord($character, 'UTF-8'))).';';
+    }
+
+    private static function fileBodyText(string $text): string
+    {
+        $out = preg_replace_callback(self::FILE_TEXT_ESCAPES, static fn (array $m): string => match ($m[0]) {
+            '<' => '&lt;',
+            '&' => '&amp;',
+            default => self::hexRef($m[0]),
+        }, $text);
+        if ($out === null) {
+            throw new \InvalidArgumentException('a text file must be valid UTF-8');
+        }
+
+        return $out;
+    }
+
+    private static function fileHeaderValue(string $value): string
+    {
+        $out = preg_replace_callback(self::FILE_HEADER_ESCAPES, static fn (array $m): string => match ($m[0]) {
+            '"' => '&quot;',
+            '&' => '&amp;',
+            '<' => '&lt;',
+            '>' => '&gt;',
+            default => self::hexRef($m[0]),
+        }, $value);
+        if ($out === null) {
+            throw new \InvalidArgumentException('a text file\'s uri and type must be valid UTF-8');
+        }
+
+        return $out;
     }
 
     /** What a block is, for a refusal: its MIME type where it has one, else its ACP type. */
