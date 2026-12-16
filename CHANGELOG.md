@@ -5,13 +5,15 @@
 ### Changed
 
 - `Prompt::fileAsText` (used by the Claude and Codex drivers for an embedded text file) now frames the file as `<file-H uri="..." mimeType="...">`, the text, and `</file-H>`, matching the TypeScript reference byte for byte. The text is carried exactly as supplied, unescaped, so a model can quote and edit it. `H` is derived from the content: the first 32 lowercase hex digits of SHA-256 over the length-prefixed UTF-8 uri, type (with a presence byte) and text, so the closing tag occurs only as the final line. The uri and type are quoted attributes kept as printable ASCII (`"` `&` `<` `>` as `&quot;` `&amp;` `&lt;` `&gt;`, every other code point as `&#xHEX;`). A `mimeType` that is not a string is omitted.
-- `Prompt::blocks` computes the frame tag of every text file in a prompt first, and refuses with `PromptRefused`, naming the block, any text block or text file whose text contains ANY of those tags (its own or another file's), and any text file whose uri, type or text is not valid UTF-8. `Prompt::fileAsText` called directly throws `InvalidArgumentException` for a text holding its own tag or input that is not valid UTF-8.
+- New `Prompt::prepare` reads each prompt block's fields once and returns the blocks exactly as a driver sends them (`PreparedBlock`); the Claude and Codex drivers send that result. Before anything is sent, one check runs over the text the prompt sends -- its text blocks and framed files joined with nothing between them, NFKC-normalised and case-folded: every `file-` followed by 32 hex digits must name a file framed in that prompt, and each framed file's digest must occur exactly twice per identical copy (its opening and closing tag). Otherwise the prompt is refused with `PromptRefused`, naming the first block that fails on its own, or the prompt as a whole (index -1, message `prompt refused (prompt): ...`) when only the joined text fails, as with a tag split across text blocks. `Prompt::blocks` gives the same verdict. A text block or text file that is not valid UTF-8 is refused. `Prompt::fileAsText` called directly runs the same check on its one file and throws `InvalidArgumentException`.
+- A prompt holds at most `Prompt::MAX_PROMPT_BLOCKS` (10,000) blocks; more is refused as the prompt before any block is read.
+- The package now requires `ext-intl`, for the normalisation above.
 - The type and mimeType quoted in a `PromptRefused` message are written as the frame header writes them, so a refusal is one line of plain ASCII.
 - `Prompt::fileFrameTag` returns the tag a file's frame carries.
 
 ### Breaking changes
 
-- The prompt text a model receives for an embedded text file changes format, from `<file URI (MIME)>` and `</file>` to `<file-H uri="URI" mimeType="MIME">` and `</file-H>`, with a tag name that differs per file. Consumers that parse or snapshot that text must update. The file text itself is unchanged inside the frame. No existing PHP API signatures change.
+- The prompt text a model receives for an embedded text file changes format, from `<file URI (MIME)>` and `</file>` to `<file-H uri="URI" mimeType="MIME">` and `</file-H>`, with a tag name that differs per file. Consumers that parse or snapshot that text must update. The file text itself is unchanged inside the frame. No existing PHP API signatures change. A prompt whose text contains a file frame tag of that prompt anywhere other than the frame itself is no longer sent, and the package requires `ext-intl`.
 
 ## 0.2.0
 

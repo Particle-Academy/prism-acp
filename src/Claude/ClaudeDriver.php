@@ -28,6 +28,7 @@ use Prism\Acp\Process\ProcessTreeException;
 use Prism\Acp\Process\Provider;
 use Prism\Acp\Process\ProviderOnLoop;
 use Prism\Acp\Process\StopVerdict;
+use Prism\Acp\Prompt\PreparedBlock;
 use Prism\Acp\Prompt\Prompt;
 use Prism\Acp\SessionId;
 use Prism\Acp\Support\DirectoryCleanupException;
@@ -227,7 +228,7 @@ final class ClaudeDriver implements AgentDriver, CancelsTurns, OwnsProcessTree, 
      */
     public static function promptLine(string|array $content): string
     {
-        $blocks = Prompt::blocks($content, self::CAPABILITIES['promptBlocks']);
+        $blocks = Prompt::prepare($content, self::CAPABILITIES['promptBlocks']);
 
         return NdjsonFramer::encodeLine([
             'type' => 'user',
@@ -917,19 +918,14 @@ final class ClaudeDriver implements AgentDriver, CancelsTurns, OwnsProcessTree, 
     }
 
     /** @return array<string, mixed> */
-    private static function claudeContent(\stdClass $block): array
+    private static function claudeContent(PreparedBlock $block): array
     {
-        $type = Js::get($block, 'type');
-        if ($type === 'text') {
-            return ['type' => 'text', 'text' => Js::string($block, 'text')];
-        }
-        if ($type === 'image') {
-            return ['type' => 'image', 'source' => ['type' => 'base64', 'media_type' => Js::string($block, 'mimeType'), 'data' => Js::string($block, 'data')]];
-        }
-        $resource = Js::get($block, 'resource');
-
-        // Prompt::blocks admitted only a text resource here.
-        return ['type' => 'text', 'text' => Prompt::fileAsText($resource instanceof \stdClass ? $resource : new \stdClass)];
+        return match ($block->type) {
+            'text', 'file' => ['type' => 'text', 'text' => $block->text],
+            'image' => ['type' => 'image', 'source' => ['type' => 'base64', 'media_type' => $block->mimeType, 'data' => $block->data]],
+            // Prompt::prepare admits no binary file for this driver.
+            default => throw new \LogicException('a binary file reached the Claude prompt line'),
+        };
     }
 
     /** Create a file that must not exist yet, readable by this user only. */
