@@ -3,6 +3,10 @@
 Speak the Agent Client Protocol to Claude or Codex from plain PHP or an application that uses PHP, through a signed-in
 subscription or an API key supplied by the app. The core has no third-party runtime dependencies and does not require Laravel.
 
+Prism ACP is one package in several languages. This is the PHP port. The reference implementation is TypeScript:
+[`@particle-academy/prism-acp`](https://www.npmjs.com/package/@particle-academy/prism-acp)
+([prism-acp-ts](https://github.com/Particle-Academy/prism-acp-ts)). A Python port is in progress.
+
 **Windows only, for Claude and Codex.** Linux/macOS process containment is not implemented;
 those platforms are refused before a provider starts. Laravel applications can use the core classes;
 automatic service-provider discovery and an artisan command are not included.
