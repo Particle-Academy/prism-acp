@@ -99,7 +99,8 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: mbstring
+          # intl: the file-frame tests read prompt text after NFKC and NFD, and fail rather than skip without it.
+          extensions: mbstring, intl
           coverage: none
           tools: composer:v2
       - name: Resolve current compatible dependencies

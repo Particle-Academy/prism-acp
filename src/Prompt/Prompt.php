@@ -96,6 +96,17 @@ final class Prompt
                 if ($kind === 'resource-blob' && Js::string($resource, 'blob') === '') {
                     throw new PromptRefused($index, self::describe($block), 'its blob is empty');
                 }
+                if ($kind === 'resource-text' && $resource instanceof \stdClass) {
+                    $text = Js::string($resource, 'text') ?? '';
+                    try {
+                        $tag = self::fileFrameTag($resource);
+                    } catch (\InvalidArgumentException) {
+                        throw new PromptRefused($index, self::describe($block), 'it is not valid UTF-8');
+                    }
+                    if (str_contains($text, $tag)) {
+                        throw new PromptRefused($index, self::describe($block), 'its text contains its own frame tag');
+                    }
+                }
             }
             $checked[] = $block;
         }
@@ -103,63 +114,85 @@ final class Prompt
         return $checked;
     }
 
-    /**
-     * What is escaped in a file's text: `<`, an `&` that starts something entity-shaped, and the characters a model may
-     * read as `<` besides `<` itself -- Unicode's confusables for `<` (U+02C2, U+1438, U+16B2, U+2039, U+276E,
-     * U+1D236), its compatibility forms (U+FE64 small, U+FF1C fullwidth), the angle brackets (U+2329, U+276C, U+27E8,
-     * U+29FC, U+3008), and the invisible tag characters U+E0000..U+E007F, which spell ASCII without showing anything.
-     * Spelled out code point by code point, identically to the TypeScript reference and the Python port.
-     */
-    private const FILE_TEXT_ESCAPES = '/<|&(?=[#A-Za-z])|[\x{02C2}\x{1438}\x{16B2}\x{2039}\x{2329}\x{276C}\x{276E}\x{27E8}\x{29FC}\x{3008}\x{FE64}\x{FF1C}\x{1D236}\x{E0000}-\x{E007F}]/u';
-
     /** What is escaped in a header attribute: everything but printable ASCII, and `"`, `&`, `<`, `>` within it. */
     private const FILE_HEADER_ESCAPES = '/[^\x20\x21\x23-\x25\x27-\x3B\x3D\x3F-\x7E]/u';
 
     /**
-     * A text file as prompt text, framed so the model can tell where the file starts and ends and which file it is:
+     * A text file as prompt text, in a frame whose tag name is derived from the file itself:
      *
-     *     <file uri="file:///work/notes.md" mimeType="text/markdown">
-     *     ...the file's text...
-     *     </file>
+     *     <file-0123456789abcdef0123456789abcdef uri="file:///work/notes.md" mimeType="text/markdown">
+     *     ...the file's text, exactly as supplied...
+     *     </file-0123456789abcdef0123456789abcdef>
      *
-     * The uri, the type and the text are chosen by whoever supplied the file, so none of them may end the frame or
-     * open another one. The frame's own `<file` and `</file>` are the ONLY two tags in the output, whatever the input.
-     * The bytes are identical to the TypeScript reference's `fileAsText`.
+     * The uri, the type and the text are chosen by whoever supplied the file. The guarantee: the closing tag
+     * `</file-H>` occurs exactly once, as the final line, and the header is one line naming exactly the supplied uri
+     * and type. The text is carried RAW -- not escaped -- so a model can quote and edit it byte for byte. The bytes are
+     * identical to the TypeScript reference's `fileAsText`.
      *
-     * - Header attributes (uri, mimeType): printable ASCII is kept except `"` `&` `<` `>`, which become `&quot;`
-     *   `&amp;` `&lt;` `&gt;`; EVERY other code point becomes `&#xHEX;`. The header is one line of plain ASCII.
-     * - Body: `<` becomes `&lt;`; `&` becomes `&amp;` when the next character is `#` or an ASCII letter; and each
-     *   character a model may read as `<` (FILE_TEXT_ESCAPES) becomes `&#xHEX;`. Everything else is kept as written.
-     * - A `mimeType` that is not a string is left out, as an absent one is.
-     *
-     * Hex is uppercase, without leading zeros. Text that is not valid UTF-8 is refused: it cannot be framed as text.
+     * - `H` is {@see self::fileFrameTag()}: 32 lowercase hex digits of SHA-256 over the uri, the type and the text. A
+     *   text cannot contain `file-H` without containing its own digest; if it ever does, it is refused, not framed.
+     * - Header attributes: printable ASCII is kept except `"` `&` `<` `>`, which become `&quot;` `&amp;` `&lt;`
+     *   `&gt;`; EVERY other code point becomes `&#xHEX;`, uppercase hex without leading zeros. A `mimeType` that is
+     *   not a string is left out, as an absent one is.
+     * - The reference first turns unpaired surrogates into U+FFFD. A PHP string cannot hold one: JSON decoding has
+     *   already made each U+FFFD. Bytes that are not valid UTF-8 are refused with `InvalidArgumentException`.
      */
     public static function fileAsText(\stdClass $resource): string
     {
-        $mime = Js::string($resource, 'mimeType');
+        [$uri, $mime, $text] = self::fileFields($resource);
+
+        return self::frame($uri, $mime, $text, self::tagFor($uri, $mime, $text));
+    }
+
+    /** The frame itself, refusing a text that holds its tag. Separate from the digest so a test can reach the refusal. */
+    private static function frame(string $uri, ?string $mime, string $text, string $tag): string
+    {
+        if (str_contains($text, $tag)) {
+            throw new \InvalidArgumentException('a text file cannot be framed: its text contains its own frame tag');
+        }
         $type = $mime === null ? '' : ' mimeType="'.self::fileHeaderValue($mime).'"';
 
-        return '<file uri="'.self::fileHeaderValue(Js::string($resource, 'uri') ?? '').'"'.$type.">\n"
-            .self::fileBodyText(Js::string($resource, 'text') ?? '')."\n</file>";
+        return '<'.$tag.' uri="'.self::fileHeaderValue($uri).'"'.$type.">\n".$text."\n</".$tag.'>';
     }
 
-    private static function hexRef(string $character): string
+    /**
+     * The tag a file's frame carries: `file-` and the first 32 lowercase hex digits of SHA-256 over, in order,
+     *
+     * - the uri: its UTF-8 byte length as an unsigned 64-bit big-endian integer, then its UTF-8 bytes;
+     * - the type: one byte 0x00 when there is none (absent or not a string), else 0x01, then its length and bytes;
+     * - the text: its length and bytes as above.
+     */
+    public static function fileFrameTag(\stdClass $resource): string
     {
-        return '&#x'.strtoupper(dechex((int) mb_ord($character, 'UTF-8'))).';';
+        [$uri, $mime, $text] = self::fileFields($resource);
+
+        return self::tagFor($uri, $mime, $text);
     }
 
-    private static function fileBodyText(string $text): string
+    /** @return array{string, ?string, string} */
+    private static function fileFields(\stdClass $resource): array
     {
-        $out = preg_replace_callback(self::FILE_TEXT_ESCAPES, static fn (array $m): string => match ($m[0]) {
-            '<' => '&lt;',
-            '&' => '&amp;',
-            default => self::hexRef($m[0]),
-        }, $text);
-        if ($out === null) {
-            throw new \InvalidArgumentException('a text file must be valid UTF-8');
+        $uri = Js::string($resource, 'uri') ?? '';
+        $mime = Js::string($resource, 'mimeType');
+        $text = Js::string($resource, 'text') ?? '';
+        foreach ([$uri, $mime ?? '', $text] as $field) {
+            if (! mb_check_encoding($field, 'UTF-8')) {
+                throw new \InvalidArgumentException('a text file\'s uri, type and text must be valid UTF-8');
+            }
         }
 
-        return $out;
+        return [$uri, $mime, $text];
+    }
+
+    private static function tagFor(string $uri, ?string $mime, string $text): string
+    {
+        $hash = hash_init('sha256');
+        hash_update($hash, pack('J', strlen($uri)).$uri);
+        hash_update($hash, $mime === null ? "\x00" : "\x01".pack('J', strlen($mime)).$mime);
+        hash_update($hash, pack('J', strlen($text)));
+        hash_update($hash, $text);
+
+        return 'file-'.substr(hash_final($hash), 0, 32);
     }
 
     private static function fileHeaderValue(string $value): string
@@ -169,7 +202,7 @@ final class Prompt
             '&' => '&amp;',
             '<' => '&lt;',
             '>' => '&gt;',
-            default => self::hexRef($m[0]),
+            default => '&#x'.strtoupper(dechex((int) mb_ord($m[0], 'UTF-8'))).';',
         }, $value);
         if ($out === null) {
             throw new \InvalidArgumentException('a text file\'s uri and type must be valid UTF-8');

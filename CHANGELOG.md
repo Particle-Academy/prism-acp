@@ -4,11 +4,13 @@
 
 ### Changed
 
-- `Prompt::fileAsText` (used by the Claude and Codex drivers for an embedded text file) now frames the file as `<file uri="..." mimeType="...">`, its text, and `</file>`, matching the TypeScript reference byte for byte. The uri and type are quoted attributes kept as printable ASCII (`"` `&` `<` `>` as `&quot;` `&amp;` `&lt;` `&gt;`, every other code point as `&#xHEX;`). In the text, `<` is written `&lt;`, an `&` followed by `#` or an ASCII letter is written `&amp;`, and a listed set of characters that read as `<` is written `&#xHEX;`; everything else is kept. A `mimeType` that is not a string is omitted. Text, uri or type that is not valid UTF-8 is refused with `InvalidArgumentException`.
+- `Prompt::fileAsText` (used by the Claude and Codex drivers for an embedded text file) now frames the file as `<file-H uri="..." mimeType="...">`, the text, and `</file-H>`, matching the TypeScript reference byte for byte. The text is carried exactly as supplied, unescaped, so a model can quote and edit it. `H` is derived from the content: the first 32 lowercase hex digits of SHA-256 over the length-prefixed UTF-8 uri, type (with a presence byte) and text, so the closing tag occurs only as the final line. The uri and type are quoted attributes kept as printable ASCII (`"` `&` `<` `>` as `&quot;` `&amp;` `&lt;` `&gt;`, every other code point as `&#xHEX;`). A `mimeType` that is not a string is omitted.
+- A text file whose text contains its own frame tag, or whose uri, type or text is not valid UTF-8, is refused with `PromptRefused` naming the block (`InvalidArgumentException` from `Prompt::fileAsText` called directly).
+- `Prompt::fileFrameTag` returns the tag a file's frame carries.
 
 ### Breaking changes
 
-- The prompt text a model receives for an embedded text file changes format, from `<file URI (MIME)>` to `<file uri="URI" mimeType="MIME">`, and file text containing `<` or the characters above now carries character references. Consumers that parse or snapshot that text must update. No PHP API signatures change.
+- The prompt text a model receives for an embedded text file changes format, from `<file URI (MIME)>` and `</file>` to `<file-H uri="URI" mimeType="MIME">` and `</file-H>`, with a tag name that differs per file. Consumers that parse or snapshot that text must update. The file text itself is unchanged inside the frame. No existing PHP API signatures change.
 
 ## 0.2.0
 
