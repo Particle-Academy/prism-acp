@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
+
+v0.3.0 was tagged from the same code with `Version::VERSION` still reading 0.2.0, and was not released on GitHub. Use 0.3.1.
 
 ### Changed
 
