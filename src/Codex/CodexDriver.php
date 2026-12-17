@@ -337,30 +337,23 @@ final class CodexDriver implements AgentDriver, CancelsTurns, OwnsProcessTree, R
             throw new \LogicException('Codex turn already in flight');
         }
         $input = [];
-        foreach (Prompt::blocks($content, self::CAPABILITIES['promptBlocks']) as $block) {
-            if ($block->type === 'text') {
+        foreach (Prompt::prepare($content, self::CAPABILITIES['promptBlocks']) as $block) {
+            if ($block->type === 'text' || $block->type === 'file') {
                 $input[] = ['type' => 'text', 'text' => $block->text];
             } elseif ($block->type === 'image') {
                 $this->imageDirectory ??= PrivateDirectory::create('prism-acp-codex-');
-                $mime = Js::string($block, 'mimeType');
-                $data = Js::string($block, 'data');
-                if ($mime === null || $data === null) {
-                    throw new \LogicException('checked image prompt lost its fields');
-                }
+                $mime = (string) $block->mimeType;
                 $extension = ['image/png' => 'png', 'image/jpeg' => 'jpg', 'image/gif' => 'gif', 'image/webp' => 'webp'][$mime] ?? 'img';
                 $path = $this->imageDirectory.DIRECTORY_SEPARATOR.'prompt-'.(++$this->imageSequence).'.'.$extension;
-                $bytes = base64_decode($data, false);
+                $bytes = base64_decode($block->data, false);
                 if (file_put_contents($path, $bytes, LOCK_EX) === false || ! chmod($path, 0600)) {
                     throw new \RuntimeException('failed to create a private Codex prompt image');
                 }
                 $this->imageFiles[] = $path;
                 $input[] = ['type' => 'localImage', 'path' => $path];
             } else {
-                $resource = Js::get($block, 'resource');
-                if (! $resource instanceof \stdClass) {
-                    throw new \LogicException('checked resource prompt lost its fields');
-                }
-                $input[] = ['type' => 'text', 'text' => Prompt::fileAsText($resource)];
+                // Prompt::prepare admits no binary file for this driver.
+                throw new \LogicException('a binary file reached the Codex input items');
             }
         }
         $this->turnInFlight = true;

@@ -11,12 +11,12 @@ namespace Prism\Acp\Prompt;
 final class PromptRefused extends \RuntimeException
 {
     public function __construct(
-        /** Zero-based position of the refused block. */
+        /** Zero-based position of the refused block, or -1 when the refusal is of the prompt as a whole. */
         public readonly int $index,
         /** What the block was, as far as it could be read (`image/bmp`, `resource_link`, ...). */
         public readonly string $block,
         string $reason,
     ) {
-        parent::__construct('prompt refused at block '.($index + 1)." ({$block}): {$reason}");
+        parent::__construct($index < 0 ? "prompt refused ({$block}): {$reason}" : 'prompt refused at block '.($index + 1)." ({$block}): {$reason}");
     }
 }
