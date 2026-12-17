@@ -31,24 +31,55 @@ final class Prompt
     /** The kind of a block, or null when it is not one of ACP's prompt blocks this package knows how to send. */
     public static function blockKind(mixed $block): ?string
     {
-        $type = Js::get($block, 'type');
-        if ($type === 'text') {
-            return 'text';
-        }
-        if ($type === 'image') {
-            return 'image';
-        }
-        if ($type === 'resource') {
-            $resource = Js::get($block, 'resource');
-            if (Js::string($resource, 'text') !== null) {
-                return 'resource-text';
-            }
-            if (Js::string($resource, 'blob') !== null) {
-                return 'resource-blob';
-            }
-        }
+        return self::kindOf(self::snapshot($block));
+    }
 
-        return null;
+    /**
+     * A block's fields, each read exactly once. Every check and every byte sent is taken from this, never the block.
+     *
+     * @return array{record: bool, shape: string, type: mixed, text: mixed, mimeType: mixed, data: mixed, resource: ?array{uri: mixed, mimeType: mixed, text: mixed, blob: mixed}}
+     */
+    private static function snapshot(mixed $block): array
+    {
+        if (! $block instanceof \stdClass) {
+            $shape = match (true) {
+                is_string($block) => 'string',
+                is_int($block), is_float($block) => 'number',
+                is_bool($block) => 'boolean',
+                // JavaScript's typeof: null and an array are both "object".
+                default => 'object',
+            };
+
+            return ['record' => false, 'shape' => $shape, 'type' => null, 'text' => null, 'mimeType' => null, 'data' => null, 'resource' => null];
+        }
+        $resource = Js::get($block, 'resource');
+
+        return [
+            'record' => true,
+            'shape' => 'object',
+            'type' => Js::get($block, 'type'),
+            'text' => Js::get($block, 'text'),
+            'mimeType' => Js::get($block, 'mimeType'),
+            'data' => Js::get($block, 'data'),
+            'resource' => $resource instanceof \stdClass ? [
+                'uri' => Js::get($resource, 'uri'),
+                'mimeType' => Js::get($resource, 'mimeType'),
+                'text' => Js::get($resource, 'text'),
+                'blob' => Js::get($resource, 'blob'),
+            ] : null,
+        ];
+    }
+
+    /** @param array{record: bool, shape: string, type: mixed, text: mixed, mimeType: mixed, data: mixed, resource: ?array{uri: mixed, mimeType: mixed, text: mixed, blob: mixed}} $s */
+    private static function kindOf(array $s): ?string
+    {
+        return match (true) {
+            $s['type'] === 'text' => 'text',
+            $s['type'] === 'image' => 'image',
+            $s['type'] === 'resource' && $s['resource'] !== null && is_string($s['resource']['text']) => 'resource-text',
+            $s['type'] === 'resource' && $s['resource'] !== null && is_string($s['resource']['blob']) => 'resource-blob',
+            default => null,
+        };
     }
 
     /**
@@ -58,86 +89,128 @@ final class Prompt
     public const MAX_PROMPT_BLOCKS = 10000;
 
     /**
+     * The most text one prompt may hold: 4 MiB of UTF-8, summed over every text block and every file as framed. Past
+     * any model's context window, and it bounds the work the frame check does for a single prompt.
+     */
+    public const MAX_PROMPT_TEXT_BYTES = 4 * 1024 * 1024;
+
+    private const UNASSIGNED_REASON = "it holds a code point this runtime's Unicode tables do not assign";
+
+    /**
      * Check a prompt against what a driver takes, and return it as the driver will send it. Each block's fields are
      * read ONCE; every check and every byte sent comes from that single read. Throws PromptRefused -- naming the first
-     * block it will not send, or the prompt as a whole (index -1) -- for more than MAX_PROMPT_BLOCKS blocks; an
-     * unknown type, a kind outside `$accepts`, an image of an undocumented type, a block whose required fields are
-     * missing or empty, or text that is not valid UTF-8; and a prompt whose emitted text does not hold its file frames
-     * exactly as framed (see checkPromptFrames). Matches the TypeScript reference's `preparePrompt`.
+     * block it will not send, or the prompt as a whole (index -1) -- for:
      *
-     * @param  string|list<mixed>  $content
+     * - content that is neither a string nor a list, or more than MAX_PROMPT_BLOCKS blocks;
+     * - an unknown type, a kind outside `$accepts`, an image of an undocumented type, a block whose required fields
+     *   are missing or empty, or text that is not valid UTF-8;
+     * - text whose UTF-8 encoding, summed over every text block and every framed file, exceeds MAX_PROMPT_TEXT_BYTES;
+     * - a text block, or a text file's uri, type or text, holding a code point the runtime's Unicode tables (ICU, which
+     *   also normalises it) do not assign, general category Cn;
+     * - a prompt whose emitted text does not hold its file frames exactly as framed (see checkPromptFrames).
+     *
+     * Matches the TypeScript reference's `preparePrompt`.
+     *
+     * @param  string|array<mixed>  $content
      * @param  list<string>  $accepts
      * @return list<PreparedBlock>
      */
     public static function prepare(string|array $content, array $accepts): array
     {
-        $blocks = is_string($content) ? [(object) ['type' => 'text', 'text' => $content]] : $content;
-        if (count($blocks) > self::MAX_PROMPT_BLOCKS) {
-            throw new PromptRefused(-1, 'prompt', 'a prompt may hold at most '.self::MAX_PROMPT_BLOCKS.' blocks');
+        if (is_string($content)) {
+            $blocks = [(object) ['type' => 'text', 'text' => $content]];
+        } else {
+            if (! array_is_list($content)) {
+                throw new PromptRefused(-1, 'prompt', 'a prompt is a string or a list of blocks');
+            }
+            if (count($content) > self::MAX_PROMPT_BLOCKS) {
+                throw new PromptRefused(-1, 'prompt', 'a prompt may hold at most '.self::MAX_PROMPT_BLOCKS.' blocks');
+            }
+            $blocks = $content;
         }
         if ($blocks === []) {
             throw new \InvalidArgumentException('a prompt needs at least one block');
         }
         $prepared = [];
+        $snapshots = [];
+        $textBytes = 0;
+        $count = static function (string $sent) use (&$textBytes): void {
+            $textBytes += strlen($sent);
+            if ($textBytes > self::MAX_PROMPT_TEXT_BYTES) {
+                throw new PromptRefused(-1, 'prompt', 'a prompt may hold at most '.self::MAX_PROMPT_TEXT_BYTES.' bytes of text');
+            }
+        };
         foreach ($blocks as $index => $block) {
-            $kind = self::blockKind($block);
-            if ($kind === null || ! $block instanceof \stdClass) {
-                throw new PromptRefused($index, self::describe($block), 'not a prompt block this driver can send');
+            $s = $snapshots[$index] = self::snapshot($block);
+            $kind = self::kindOf($s);
+            if ($kind === null) {
+                throw new PromptRefused($index, self::describe($s), 'not a prompt block this driver can send');
             }
             if (! in_array($kind, $accepts, true)) {
-                throw new PromptRefused($index, self::describe($block), 'this driver does not take '.self::KIND_LABEL[$kind]);
+                throw new PromptRefused($index, self::describe($s), 'this driver does not take '.self::KIND_LABEL[$kind]);
             }
             if ($kind === 'text') {
-                $text = Js::string($block, 'text');
-                if ($text === null) {
+                $text = $s['text'];
+                if (! is_string($text)) {
                     throw new PromptRefused($index, 'text', 'it has no text');
                 }
                 if (! mb_check_encoding($text, 'UTF-8')) {
                     throw new PromptRefused($index, 'text', 'it is not valid UTF-8');
+                }
+                $count($text);
+                if (self::unassigned($text)) {
+                    throw new PromptRefused($index, self::describe($s), self::UNASSIGNED_REASON);
                 }
                 $prepared[] = new PreparedBlock('text', $index, text: $text);
 
                 continue;
             }
             if ($kind === 'image') {
-                $mime = Js::string($block, 'mimeType');
-                if ($mime === null || ! in_array($mime, self::IMAGE_TYPES, true)) {
-                    throw new PromptRefused($index, self::describe($block), 'images must be one of '.implode(', ', self::IMAGE_TYPES));
+                $mime = $s['mimeType'];
+                if (! is_string($mime) || ! in_array($mime, self::IMAGE_TYPES, true)) {
+                    throw new PromptRefused($index, self::describe($s), 'images must be one of '.implode(', ', self::IMAGE_TYPES));
                 }
-                $data = Js::string($block, 'data');
-                if ($data === null || $data === '' || preg_match('#\A[A-Za-z0-9+/]+={0,2}\z#', $data) !== 1) {
-                    throw new PromptRefused($index, self::describe($block), 'its data is not base64 image bytes');
+                $data = $s['data'];
+                if (! is_string($data) || $data === '' || preg_match('#\A[A-Za-z0-9+/]+={0,2}\z#', $data) !== 1) {
+                    throw new PromptRefused($index, self::describe($s), 'its data is not base64 image bytes');
                 }
                 $prepared[] = new PreparedBlock('image', $index, mimeType: $mime, data: $data);
 
                 continue;
             }
-            $resource = Js::get($block, 'resource');
-            $uri = Js::string($resource, 'uri');
-            if (! $resource instanceof \stdClass || $uri === null || $uri === '') {
-                throw new PromptRefused($index, self::describe($block), 'it has no uri');
+            $r = $s['resource'] ?? throw new \LogicException('a checked resource block lost its fields');
+            $uri = $r['uri'];
+            if (! is_string($uri) || $uri === '') {
+                throw new PromptRefused($index, self::describe($s), 'it has no uri');
             }
+            $mime = is_string($r['mimeType']) ? $r['mimeType'] : null;
             if ($kind === 'resource-blob') {
-                $blob = Js::string($resource, 'blob') ?? '';
+                $blob = is_string($r['blob']) ? $r['blob'] : '';
                 if ($blob === '') {
-                    throw new PromptRefused($index, self::describe($block), 'its blob is empty');
+                    throw new PromptRefused($index, self::describe($s), 'its blob is empty');
                 }
-                $prepared[] = new PreparedBlock('binary-file', $index, mimeType: Js::string($resource, 'mimeType'), data: $blob, uri: $uri);
+                $prepared[] = new PreparedBlock('binary-file', $index, mimeType: $mime, data: $blob, uri: $uri);
 
                 continue;
             }
-            try {
-                [$fileUri, $fileMime, $fileText] = self::fileFields($resource);
-            } catch (\InvalidArgumentException) {
-                throw new PromptRefused($index, self::describe($block), 'it is not valid UTF-8');
+            $text = is_string($r['text']) ? $r['text'] : '';
+            foreach ([$uri, $mime ?? '', $text] as $field) {
+                if (! mb_check_encoding($field, 'UTF-8')) {
+                    throw new PromptRefused($index, self::describe($s), 'it is not valid UTF-8');
+                }
             }
-            $tag = self::tagFor($fileUri, $fileMime, $fileText);
-            $prepared[] = new PreparedBlock('file', $index, text: self::frame($fileUri, $fileMime, $fileText, $tag), tag: $tag);
+            $tag = self::tagFor($uri, $mime, $text);
+            $framed = self::frame($uri, $mime, $text, $tag);
+            $count($framed);
+            if (self::unassigned($uri) || ($mime !== null && self::unassigned($mime)) || self::unassigned($text)) {
+                throw new PromptRefused($index, self::describe($s), self::UNASSIGNED_REASON);
+            }
+            $prepared[] = new PreparedBlock('file', $index, text: $framed, tag: $tag);
         }
         $problem = self::checkPromptFrames($prepared);
         if ($problem !== null) {
             [$at, $reason] = $problem;
-            throw new PromptRefused($at, $at < 0 ? 'prompt' : self::describe($blocks[$at]), $reason);
+            throw new PromptRefused($at, $at < 0 ? 'prompt' : self::describe($snapshots[$at]), $reason);
         }
 
         return $prepared;
@@ -147,7 +220,7 @@ final class Prompt
      * Check a prompt against what a driver takes and return its blocks. Throws PromptRefused exactly when prepare()
      * would. A driver sends what prepare() returns; this is for a caller that only wants the verdict.
      *
-     * @param  string|list<mixed>  $content
+     * @param  string|array<mixed>  $content
      * @param  list<string>  $accepts
      * @return list<\stdClass>
      */
@@ -159,52 +232,157 @@ final class Prompt
         return array_values(array_filter($blocks, static fn (mixed $block): bool => $block instanceof \stdClass));
     }
 
+    /** A PCRE class of every code point ICU does not assign, built once from ICU's own table. */
+    private static ?string $unassignedPattern = null;
+
     /**
-     * The emitted text as the frame check reads it: NFKC, then case-folded. Requires intl's Normalizer; without it
-     * nothing is sent, rather than sent unchecked.
+     * Whether a valid UTF-8 string holds a code point the runtime's ICU does not assign (general category Cn, which
+     * includes noncharacters). ICU is the table that normalises the text, so a character newer than it is refused
+     * rather than left undecomposed. Requires intl; without it nothing is sent, rather than sent unchecked.
      */
-    private static function fold(string $value): string
+    private static function unassigned(string $value): bool
+    {
+        if (preg_match('/[^\x00-\x7F]/', $value) !== 1) {
+            return false;
+        }
+        if (self::$unassignedPattern === null) {
+            if (! class_exists(\IntlChar::class)) {
+                throw new \RuntimeException('the intl extension is required to check prompt text');
+            }
+            $ranges = '';
+            \IntlChar::enumCharTypes(static function (int $start, int $limit, int $type) use (&$ranges): void {
+                if ($type === \IntlChar::CHAR_CATEGORY_UNASSIGNED) {
+                    $ranges .= sprintf('\x{%X}-\x{%X}', $start, $limit - 1);
+                }
+            });
+            self::$unassignedPattern = '/['.$ranges.']/u';
+        }
+
+        return preg_match(self::$unassignedPattern, $value) === 1;
+    }
+
+    /** @var array<string, string> The projection of each non-ASCII code point seen, by its UTF-8 bytes. */
+    private static array $projected = [];
+
+    /** The projection of one code point that is not ASCII: see project(). */
+    private static function projectCodePoint(string $character): string
+    {
+        if (isset(self::$projected[$character])) {
+            return self::$projected[$character];
+        }
+        $decomposed = \Normalizer::normalize($character, \Normalizer::FORM_KD);
+        if (! is_string($decomposed)) {
+            throw new \RuntimeException('text could not be normalised for the file frame check');
+        }
+        $out = '';
+        foreach (mb_str_split($decomposed, 1, 'UTF-8') as $c) {
+            $x = mb_ord($c, 'UTF-8');
+            if (($x >= 0x30 && $x <= 0x39) || ($x >= 0x61 && $x <= 0x7A)) {
+                $out .= $c;
+            } elseif ($x >= 0x41 && $x <= 0x5A) {
+                $out .= chr($x + 0x20);
+            } elseif ($x === 0xDF || $x === 0x1E9E) {
+                $out .= 'ss';
+            }
+        }
+        if (count(self::$projected) >= 65536) {
+            self::$projected = [];
+        }
+
+        return self::$projected[$character] = $out;
+    }
+
+    /**
+     * The text as the frame check reads it: NFKD, then full case folding, then every code point that is not an ASCII
+     * letter or digit deleted. What is left is a string of `[0-9a-z]`.
+     *
+     * - Case folding is Unicode's full folding (CaseFolding.txt, statuses C and F), restricted to what can survive the
+     *   deletion: after NFKD, the only code points whose folding holds an ASCII letter or digit are `A`-`Z` (to
+     *   `a`-`z`) and U+00DF and U+1E9E (each to `ss`). The ports spell that out, so the three languages fold
+     *   identically.
+     * - NFKD is applied one code point at a time, each result kept per distinct code point, so the work is linear in
+     *   the text and bounded per code point, whatever the text holds. This is exact: NFKD of a string is the
+     *   decompositions of its code points, concatenated, with only non-starters (canonical combining class above 0)
+     *   then reordered; no non-starter projects to anything, so the reordering cannot change what is left. The tests
+     *   check that against the runtime's own tables for every code point.
+     * - Joining texts and then projecting gives exactly the projections joined, so a tag split across blocks is seen.
+     *
+     * Requires intl's Normalizer; without it nothing is sent, rather than sent unchecked.
+     */
+    private static function project(string $value): string
     {
         if (! class_exists(\Normalizer::class)) {
             throw new \RuntimeException('the intl extension is required to check file frames');
         }
-        $normal = \Normalizer::normalize($value, \Normalizer::FORM_KC);
-        if (! is_string($normal)) {
-            throw new \RuntimeException('text could not be normalised for the file frame check');
+        $ascii = preg_replace_callback('/[^\x00-\x7F]/u', static fn (array $m): string => self::projectCodePoint($m[0]), $value);
+        if (! is_string($ascii)) {
+            throw new \RuntimeException('text could not be read for the file frame check');
         }
 
-        return mb_convert_case($normal, MB_CASE_FOLD, 'UTF-8');
+        return (string) preg_replace('/[^0-9a-z]+/', '', strtolower($ascii));
     }
 
+    private const NAMES_UNKNOWN = 'its text names a file frame tag that is not framed in this prompt';
+
+    private const CONTAINS_TAG = 'its text contains a file frame tag of this prompt';
+
     /**
-     * Why a folded text does not hold exactly `$allowed` frames, or null when it does. Every `file-` followed by 32
-     * hex digits must name a known frame, and each known digest must occur -- anywhere, as any 32-digit window of a
-     * run of hex digits -- exactly twice per copy allowed.
+     * One linear pass over a projection: how often each known digest occurs, as any 32-character window, and whether
+     * `file` directly followed by 32 hex digits names a digest that is not known.
      *
-     * @param  array<string, int>  $allowed
      * @param  array<string, int>  $known
+     * @return array{array<string, int>, bool}
      */
-    private static function frameProblem(string $folded, array $allowed, array $known): ?string
+    private static function scanProjection(string $projected, array $known): array
     {
-        preg_match_all('/file-([0-9a-f]{32})/', $folded, $names);
-        foreach ($names[1] as $digest) {
-            if (! isset($known[$digest])) {
-                return 'its text names a file frame tag that is not framed in this prompt';
-            }
-        }
-        preg_match_all('/[0-9a-f]{32,}/', $folded, $runs);
         $counts = [];
-        foreach ($runs[0] as $run) {
-            for ($i = 0, $last = strlen($run) - 32; $i <= $last; $i++) {
-                $window = substr($run, $i, 32);
+        $run = 0;
+        for ($i = 0, $n = strlen($projected); $i < $n; $i++) {
+            $c = $projected[$i];
+            if (! (($c >= '0' && $c <= '9') || ($c >= 'a' && $c <= 'f'))) {
+                $run = 0;
+
+                continue;
+            }
+            if (++$run >= 32) {
+                $window = substr($projected, $i - 31, 32);
                 if (isset($known[$window])) {
                     $counts[$window] = ($counts[$window] ?? 0) + 1;
                 }
             }
         }
-        foreach (array_keys($known) as $digest) {
-            if (($counts[$digest] ?? 0) !== 2 * ($allowed[$digest] ?? 0)) {
-                return 'its text contains a file frame tag of this prompt';
+        for ($at = strpos($projected, 'file'); $at !== false; $at = strpos($projected, 'file', $at + 4)) {
+            $name = substr($projected, $at + 4, 32);
+            if (strlen($name) === 32 && strspn($name, '0123456789abcdef') === 32 && ! isset($known[$name])) {
+                return [$counts, true];
+            }
+        }
+
+        return [$counts, false];
+    }
+
+    /**
+     * Why a projection does not hold exactly `$allowed` frames, or null when it does: `file` followed by 32 hex
+     * digits that names no known digest; or a digest that was found, or is allowed, occurring other than twice per
+     * copy allowed. Only the digests found and those allowed are compared, so the work is linear in the projection.
+     *
+     * @param  array<string, int>  $allowed
+     * @param  array<string, int>  $known
+     */
+    private static function frameProblem(string $projected, array $allowed, array $known): ?string
+    {
+        [$counts, $unknownName] = self::scanProjection($projected, $known);
+        if ($unknownName) {
+            return self::NAMES_UNKNOWN;
+        }
+        foreach ($counts as $digest => $n) {
+            if ($n !== 2 * ($allowed[$digest] ?? 0)) {
+                return self::CONTAINS_TAG;
+            }
+        }
+        foreach ($allowed as $digest => $n) {
+            if (($counts[$digest] ?? 0) !== 2 * $n) {
+                return self::CONTAINS_TAG;
             }
         }
 
@@ -213,13 +391,19 @@ final class Prompt
 
     /**
      * The frame check, over the prompt's EMITTED text: every text the driver sends (text blocks, and each file as
-     * framed), joined in order with nothing between them, folded with NFKC and then case-folded. It holds when every
-     * `file-` followed by 32 hex digits names a file framed in this prompt, and each framed file's digest occurs
-     * exactly twice per identical copy of that file -- its opening and closing tag, nowhere else. Text that splits a
-     * tag across blocks, carries one in a header, or spells one with compatibility or case variants is therefore
-     * refused. The check is one linear pass; only a refusal re-reads the blocks one by one, to name the first that is
-     * wrong on its own, else the prompt. NFKC and case folding come from each language's Unicode tables, so a
-     * character added to Unicode after one of them may fold differently between the three ports.
+     * framed), joined in order with nothing between them, and read through project(). It holds when
+     *
+     * - each framed file's digest occurs in the projection exactly twice per identical copy of that file -- its
+     *   opening and closing tag -- counting every 32-character window, and
+     * - wherever `file` is directly followed by 32 hex digits in the projection, they are the digest of a file framed
+     *   in this prompt.
+     *
+     * So no text in the prompt -- in another file, a uri, a type or a text block, split across blocks, or spelled with
+     * compatibility forms, case, combining marks, or characters the projection deletes (invisible, format and
+     * punctuation characters among them) -- holds another copy of a frame's digest. Code points the runtime does not
+     * assign were already refused, so a character from a newer Unicode version than the runtime's is refused rather
+     * than read differently. A refusal names the first block that is wrong on its own, else the prompt; each block is
+     * checked against only the digests found in it and its own, so that pass is linear as well.
      *
      * @param  list<PreparedBlock>  $prepared
      * @return array{int, string}|null
@@ -232,23 +416,25 @@ final class Prompt
             if ($block->type === 'file') {
                 $digest = substr($block->tag, 5);
                 $copies[$digest] = ($copies[$digest] ?? 0) + 1;
-                $segments[] = [$block->index, $block->text, $digest];
+                $segments[] = [$block->index, self::project($block->text), $digest];
             } elseif ($block->type === 'text') {
-                $segments[] = [$block->index, $block->text, null];
+                $segments[] = [$block->index, self::project($block->text), null];
             }
         }
-        $reason = self::frameProblem(self::fold(implode('', array_column($segments, 1))), $copies, $copies);
+        $reason = self::frameProblem(implode('', array_column($segments, 1)), $copies, $copies);
         if ($reason === null) {
             return null;
         }
-        foreach ($segments as [$index, $text, $own]) {
-            $local = self::frameProblem(self::fold($text), $own === null ? [] : [$own => 1], $copies);
+        foreach ($segments as [$index, $projected, $own]) {
+            $local = self::frameProblem($projected, $own === null ? [] : [$own => 1], $copies);
             if ($local !== null) {
                 return [$index, $local];
             }
         }
 
-        return [-1, 'its text, joined, contains a file frame tag of this prompt'];
+        return [-1, $reason === self::NAMES_UNKNOWN
+            ? 'its text, joined, names a file frame tag that is not framed in this prompt'
+            : 'its text, joined, contains a file frame tag of this prompt'];
     }
 
     /** What is escaped in a header attribute: everything but printable ASCII, and `"`, `&`, `<`, `>` within it. */
@@ -261,10 +447,11 @@ final class Prompt
      *     ...the file's text, exactly as supplied...
      *     </file-0123456789abcdef0123456789abcdef>
      *
-     * The uri, the type and the text are chosen by whoever supplied the file. What holds for the returned text, after
-     * NFKC and case folding: the frame's digest occurs exactly twice -- in the opening tag and in the closing tag,
-     * which is the final line -- and `file-` followed by 32 hex digits occurs nowhere else; otherwise this throws
-     * `InvalidArgumentException`. The header is one line naming exactly the supplied uri and type. The text is carried
+     * The uri, the type and the text are chosen by whoever supplied the file. What holds for the returned text, read
+     * through the frame check's projection (NFKD, case folding, everything but ASCII letters and digits deleted): the
+     * frame's digest occurs exactly twice -- in the opening tag and in the closing tag, which is the final line -- and
+     * `file` followed by 32 hex digits names nothing else; and no field holds a code point the runtime does not
+     * assign. Otherwise this throws `InvalidArgumentException`. The header is one line naming exactly the supplied uri and type. The text is carried
      * RAW -- not escaped -- so a model can quote and edit it byte for byte. Across a whole prompt, prepare() holds the
      * same over all the text it sends. The bytes are identical to the TypeScript reference's `fileAsText`.
      *
@@ -279,10 +466,13 @@ final class Prompt
     public static function fileAsText(\stdClass $resource): string
     {
         [$uri, $mime, $text] = self::fileFields($resource);
+        if (self::unassigned($uri) || ($mime !== null && self::unassigned($mime)) || self::unassigned($text)) {
+            throw new \InvalidArgumentException("a text file cannot be framed: it holds a code point this runtime's Unicode tables do not assign");
+        }
         $tag = self::tagFor($uri, $mime, $text);
         $framed = self::frame($uri, $mime, $text, $tag);
         $digest = substr($tag, 5);
-        if (self::frameProblem(self::fold($framed), [$digest => 1], [$digest => 1]) !== null) {
+        if (self::frameProblem(self::project($framed), [$digest => 1], [$digest => 1]) !== null) {
             throw new \InvalidArgumentException('a text file cannot be framed: its text contains a file frame tag');
         }
 
@@ -353,21 +543,18 @@ final class Prompt
         return $out;
     }
 
-    /** What a block is, for a refusal: its MIME type where it has one, else its ACP type. */
-    private static function describe(mixed $block): string
+    /**
+     * What a block is, for a refusal: its MIME type where it has one, else its ACP type.
+     *
+     * @param  array{record: bool, shape: string, type: mixed, text: mixed, mimeType: mixed, data: mixed, resource: ?array{uri: mixed, mimeType: mixed, text: mixed, blob: mixed}}  $s
+     */
+    private static function describe(array $s): string
     {
-        if (! $block instanceof \stdClass) {
-            return match (true) {
-                is_string($block) => 'string',
-                is_int($block), is_float($block) => 'number',
-                is_bool($block) => 'boolean',
-                // JavaScript's typeof: null and an array are both "object".
-                default => 'object',
-            };
+        if (! $s['record']) {
+            return $s['shape'];
         }
-        $resource = Js::get($block, 'resource');
-        $mime = Js::string($block, 'mimeType') ?? Js::string($resource, 'mimeType');
-        $type = self::oneLine(Js::string($block, 'type') ?? 'untyped');
+        $mime = is_string($s['mimeType']) ? $s['mimeType'] : (is_string($s['resource']['mimeType'] ?? null) ? $s['resource']['mimeType'] : null);
+        $type = self::oneLine(is_string($s['type']) ? $s['type'] : 'untyped');
 
         return $mime === null ? $type : $type.' '.self::oneLine($mime);
     }
