@@ -9,15 +9,15 @@ namespace Prism\Acp\Prompt;
  * `text`, `image`, `file` (a text file, already framed: `text` holds the frame and `tag` its tag) or `binary-file`.
  * `index` is the block's position in the prompt.
  */
-final class PreparedBlock
+final readonly class PreparedBlock
 {
     public function __construct(
-        public readonly string $type,
-        public readonly int $index,
-        public readonly string $text = '',
-        public readonly ?string $mimeType = null,
-        public readonly string $data = '',
-        public readonly string $tag = '',
-        public readonly string $uri = '',
+        public string $type,
+        public int $index,
+        public string $text = '',
+        public ?string $mimeType = null,
+        public string $data = '',
+        public string $tag = '',
+        public string $uri = '',
     ) {}
 }
