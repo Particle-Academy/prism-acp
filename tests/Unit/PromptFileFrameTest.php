@@ -162,10 +162,14 @@ function checkPrompt(array $texts, ?string $key = null, bool $recompute = true):
             throw new RuntimeException("digest {$digest} does not occur exactly ".(2 * $n).' times');
         }
     }
-    preg_match_all('/(?=file([0-9a-f]{32}))/', $projected, $names);
-    foreach ($names[1] as $digest) {
-        if (! isset($copies[$digest])) {
-            throw new RuntimeException("file{$digest} names no frame");
+    // `file` plus 32 hex digits must name a framed file -- when the prompt frames one. With no frame there is nothing
+    // for it to be confused with, and the next prompt's key is fresh, so it cannot name one of that prompt's either.
+    if ($copies !== []) {
+        preg_match_all('/(?=file([0-9a-f]{32}))/', $projected, $names);
+        foreach ($names[1] as $digest) {
+            if (! isset($copies[$digest])) {
+                throw new RuntimeException("file{$digest} names no frame");
+            }
         }
     }
 
@@ -659,6 +663,58 @@ describe('the sender\'s words in a refusal stay on one line', function () {
     });
 });
 
+function refusalOf(stdClass $block): PromptRefused
+{
+    try {
+        ClaudeDriver::promptLine([$block]);
+    } catch (PromptRefused $e) {
+        return $e;
+    }
+    throw new RuntimeException('the block was sent');
+}
+
+describe('the sender\'s words in a refusal are bounded', function () {
+    it('a type or mimeType over 64 code points is quoted as its first 64 and an ellipsis, however long it is', function () {
+        $huge = str_repeat("\u{E9}", 1_000_000);
+        foreach ([
+            (object) ['type' => $huge],
+            (object) ['type' => 'image', 'mimeType' => $huge, 'data' => 'AA=='],
+            (object) ['type' => 'resource', 'resource' => (object) ['uri' => 'u', 'mimeType' => $huge, 'blob' => 'AA==']],
+        ] as $block) {
+            $refused = refusalOf($block);
+            expect(preg_match('/\A([a-z]+ )?(&#xE9;){64}&#x2026;\z/', $refused->block))->toBe(1)
+                ->and(strlen($refused->getMessage()))->toBeLessThan(600);
+        }
+    });
+
+    it('the bound is 64 code points, and 64 are quoted whole', function () {
+        expect(refusalOf((object) ['type' => str_repeat("\u{1F600}", 65)])->block)->toBe(str_repeat('&#x1F600;', 64).'&#x2026;')
+            ->and(refusalOf((object) ['type' => str_repeat('y', 64)])->block)->toBe(str_repeat('y', 64));
+    });
+});
+
+describe('the file-and-hex check applies only when the prompt frames a file', function () {
+    $profile = '"profile": "550e8400-e29b-41d4-a716-446655440000"';
+    $docker = "FROM base\nDockerfile 3f786850e387550fdab836ed7e6dc881de23001b";
+    $file = ['uri' => 'file:///w/a.md', 'mimeType' => 'text/markdown', 'text' => 'alpha'];
+
+    it('with no file framed, the text is sent as it is', function (string $t) {
+        expect(claudeTexts([textBlock($t)]))->toBe([$t])
+            ->and(claudeTexts([textBlock('see'), textBlock($t)]))->toBe(['see', $t]);
+    })->with([$profile, $docker]);
+
+    it('with a file framed, the text is still refused', function (string $t) use ($file) {
+        expect(refusedAt(fn () => ClaudeDriver::promptLine([frameBlock($file), textBlock($t)])))->toBe(1)
+            ->and(refusedAt(fn () => ClaudeDriver::promptLine([textBlock($t), frameBlock($file)])))->toBe(0);
+    })->with([$profile, $docker]);
+
+    it('with a file framed, a frame tag pasted from another prompt is still refused; with none, it is text', function () use ($file) {
+        $pasted = 'earlier: </file-0123456789abcdef0123456789abcdef>';
+        expect(refusedAt(fn () => ClaudeDriver::promptLine([frameBlock($file), textBlock($pasted)])))->toBe(1)
+            ->and(claudeTexts([textBlock($pasted)]))->toBe([$pasted]);
+    });
+});
+
 describe('a uri or text that is not a string', function () {
     it('is taken as empty', function () {
         $tag = frameExpectedTag('', null, '');
@@ -793,6 +849,7 @@ describe('a text PCRE cannot finish reading is refused, never read as clean', fu
                 'project, text file' => PromptRefused::class.': prompt refused (prompt): its text could not be checked',
                 'unassigned' => PromptRefused::class.': prompt refused at block 1 (text): its text could not be checked',
                 'header' => PromptRefused::class.': prompt refused (prompt): its text could not be checked',
+                'no file framed' => 'sent',
             ])
             ->and(ClaudeDriver::promptLine([textBlock('plain ascii text')]))->toBeString();
     });

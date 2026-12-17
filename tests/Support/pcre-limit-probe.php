@@ -15,15 +15,18 @@ require dirname(__DIR__, 2).'/vendor/autoload.php';
 $text = static fn (string $t): stdClass => (object) ['type' => 'text', 'text' => $t];
 $file = static fn (string $uri, string $t): stdClass => (object) ['type' => 'resource', 'resource' => (object) ['uri' => $uri, 'text' => $t]];
 $prompts = [
-    // Only the replacement that strips everything but letters and digits has matches to make.
-    'strip' => [$text('plain ascii text')],
+    // Only the replacement that strips everything but letters and digits has matches to make. A file is framed after
+    // the text, so the frame check runs, and it reads the text block first.
+    'strip' => [$text('plain ascii text'), $file('file:///a.md', 'plain')],
     // Nothing unassigned, so the unassigned check matches nothing; the projection's first call has a match to make.
-    'project, text block' => [$text("caf\u{E9}")],
+    'project, text block' => [$text("caf\u{E9}"), $file('file:///a.md', 'plain')],
     'project, text file' => [$file('file:///a.md', "x \u{E9}")],
     // The unassigned check has a match to make.
     'unassigned' => [$text("a \u{0378} b")],
     // The header escape has a match to make, before anything else reads the file.
     'header' => [$file('file:///a "b".md', 'x')],
+    // No file framed: the frame check, and every PCRE call in it, does not run.
+    'no file framed' => [$text("caf\u{E9}")],
 ];
 $results = [];
 foreach ($prompts as $name => $prompt) {
