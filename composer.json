@@ -28,6 +28,7 @@
         }
     },
     "autoload-dev": {
+        "files": ["tests/Support/frame-key.php"],
         "psr-4": {
             "Tests\\": "tests/"
         }
