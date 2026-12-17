@@ -1,6 +1,6 @@
 {
   "goldenBaseline": "0.25.1",
-  "reviewedLatest": "0.49.0",
+  "reviewedLatest": "0.50.0",
   "knownMissing": [
     {"contract": "readRateLimits", "since": "0.26.0", "gap": "G-141"},
     {"contract": "mcpServerStatus", "since": "0.27.0", "gap": "G-141"},
