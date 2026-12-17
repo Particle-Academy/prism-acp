@@ -161,7 +161,7 @@ final class Prompt
                     throw new PromptRefused($index, 'text', 'it is not valid UTF-8');
                 }
                 $count($text);
-                if (self::unassigned($text)) {
+                if (self::unassigned($text, $index, $s)) {
                     throw new PromptRefused($index, self::describe($s), self::UNASSIGNED_REASON);
                 }
                 $prepared[] = new PreparedBlock('text', $index, text: $text);
@@ -205,7 +205,7 @@ final class Prompt
             $tag = self::tagFor($key, $uri, $mime, $text);
             $framed = self::frame($uri, $mime, $text, $tag);
             $count($framed);
-            if (self::unassigned($uri) || ($mime !== null && self::unassigned($mime)) || self::unassigned($text)) {
+            if (self::unassigned($uri, $index, $s) || ($mime !== null && self::unassigned($mime, $index, $s)) || self::unassigned($text, $index, $s)) {
                 throw new PromptRefused($index, self::describe($s), self::UNASSIGNED_REASON);
             }
             $prepared[] = new PreparedBlock('file', $index, text: $framed, tag: $tag);
@@ -241,15 +241,14 @@ final class Prompt
     /**
      * Whether a valid UTF-8 string holds a code point the runtime's ICU does not assign (general category Cn, which
      * includes noncharacters). ICU is the table that normalises the text, so a character newer than it is refused
-     * rather than left undecomposed. Requires intl; without it nothing is sent, rather than sent unchecked.
+     * rather than left undecomposed. Requires intl; without it nothing is sent, rather than sent unchecked. When PCRE
+     * cannot finish the check, the block it was reading for (`$index`, or the prompt when -1) is refused.
+     *
+     * @param  array{record: bool, shape: string, type: mixed, text: mixed, mimeType: mixed, data: mixed, resource: ?array{uri: mixed, mimeType: mixed, text: mixed, blob: mixed}}|null  $s
      */
-    private static function unassigned(string $value): bool
+    private static function unassigned(string $value, int $index = -1, ?array $s = null): bool
     {
-        $nonAscii = preg_match('/[^\x00-\x7F]/', $value);
-        if ($nonAscii === false) {
-            throw new PromptRefused(-1, 'prompt', self::UNCHECKED_REASON);
-        }
-        if ($nonAscii !== 1) {
+        if (mb_check_encoding($value, 'ASCII')) {
             return false;
         }
         if (self::$unassignedPattern === null) {
@@ -267,7 +266,7 @@ final class Prompt
 
         $found = preg_match(self::$unassignedPattern, $value);
         if ($found === false) {
-            throw new PromptRefused(-1, 'prompt', self::UNCHECKED_REASON);
+            throw new PromptRefused($index, $s === null ? 'prompt' : self::describe($s), self::UNCHECKED_REASON);
         }
 
         return $found === 1;
@@ -544,7 +543,7 @@ final class Prompt
         return [$uri, $mime, $text];
     }
 
-    private static function tagFor(string $key, string $uri, ?string $mime, string $text): string
+    private static function tagFor(#[\SensitiveParameter] string $key, string $uri, ?string $mime, string $text): string
     {
         $hash = hash_init('sha256', HASH_HMAC, $key);
         hash_update($hash, pack('J', strlen($uri)).$uri);
@@ -566,7 +565,10 @@ final class Prompt
             default => '&#x'.strtoupper(dechex((int) mb_ord($m[0], 'UTF-8'))).';',
         }, $value);
         if ($out === null) {
-            throw new \InvalidArgumentException('a text file\'s uri and type must be valid UTF-8');
+            if (! mb_check_encoding($value, 'UTF-8')) {
+                throw new \InvalidArgumentException('a text file\'s uri and type must be valid UTF-8');
+            }
+            throw new PromptRefused(-1, 'prompt', self::UNCHECKED_REASON);
         }
 
         return $out;

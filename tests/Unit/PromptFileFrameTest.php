@@ -771,7 +771,7 @@ describe('the frame key: no one who writes content can know a digest', function 
 });
 
 describe('a text PCRE cannot finish reading is refused, never read as clean', function () {
-    it('refuses the prompt when a match or a replacement fails on its backtrack limit', function () {
+    it('refuses the prompt when any one of its matches or replacements fails on its backtrack limit', function () {
         // A fresh process: patterns this one has already compiled are JIT-cached and would ignore the limit.
         $process = proc_open(
             [PHP_BINARY, '-d', 'pcre.jit=0', '-d', 'pcre.backtrack_limit=1', dirname(__DIR__).'/Support/pcre-limit-probe.php'],
@@ -787,7 +787,13 @@ describe('a text PCRE cannot finish reading is refused, never read as clean', fu
         $got = Json::decode($out);
         expect($got->jit)->toBe('0')
             ->and($got->limit)->toBe('1')
-            ->and($got->results)->toBe(array_fill(0, 3, 'prompt refused (prompt): its text could not be checked'))
+            ->and((array) $got->results)->toBe([
+                'strip' => PromptRefused::class.': prompt refused (prompt): its text could not be checked',
+                'project, text block' => PromptRefused::class.': prompt refused (prompt): its text could not be checked',
+                'project, text file' => PromptRefused::class.': prompt refused (prompt): its text could not be checked',
+                'unassigned' => PromptRefused::class.': prompt refused at block 1 (text): its text could not be checked',
+                'header' => PromptRefused::class.': prompt refused (prompt): its text could not be checked',
+            ])
             ->and(ClaudeDriver::promptLine([textBlock('plain ascii text')]))->toBeString();
     });
 });
