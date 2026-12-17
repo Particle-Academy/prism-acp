@@ -589,6 +589,26 @@ describe('the text of a prompt is capped, and its check is linear', function () 
             ->and(claudeTexts([textBlock(str_repeat('a', Prompt::MAX_PROMPT_TEXT_BYTES))]))->toHaveCount(1);
     });
 
+    it('a file over the cap is refused before its header is escaped or its frame is built', function (string $field) {
+        // Escaping can grow a header five-fold (a control byte becomes `&#x1;`), and the frame copies the text: a
+        // file already over the cap must be refused on its raw size, with the cap's own refusal, before either.
+        $big = str_repeat("\x01", 2 * Prompt::MAX_PROMPT_TEXT_BYTES);
+        $file = $field === 'uri' ? ['uri' => $big, 'text' => 'x'] : ($field === 'mimeType'
+            ? ['uri' => 'file:///a', 'mimeType' => $big, 'text' => 'x'] : ['uri' => 'file:///a', 'text' => $big]);
+        $block = frameBlock($file);
+        memory_reset_peak_usage();
+        $before = memory_get_usage();
+        try {
+            ClaudeDriver::promptLine([textBlock('see'), $block]);
+            $refusal = null;
+        } catch (PromptRefused $e) {
+            $refusal = [$e->index, $e->getMessage()];
+        }
+        $grown = memory_get_peak_usage() - $before;
+        expect($refusal)->toBe([-1, 'prompt refused (prompt): a prompt may hold at most '.Prompt::MAX_PROMPT_TEXT_BYTES.' bytes of text'])
+            ->and($grown)->toBeLessThan(intdiv(strlen($big), 2));
+    })->with(['uri', 'mimeType', 'text']);
+
     it('U+FDFA 200,000 times, beside a file, is checked in under a second', function () {
         $start = hrtime(true);
         expect(claudeTexts([frameBlock(['uri' => 'file:///a', 'text' => 'x']), textBlock(str_repeat("\u{FDFA}", 200_000))]))->toHaveCount(2)

@@ -137,10 +137,11 @@ final class Prompt
         $prepared = [];
         $snapshots = [];
         $textBytes = 0;
-        $count = static function (string $sent) use (&$textBytes): void {
+        $overCap = static fn (): PromptRefused => new PromptRefused(-1, 'prompt', 'a prompt may hold at most '.self::MAX_PROMPT_TEXT_BYTES.' bytes of text');
+        $count = static function (string $sent) use (&$textBytes, $overCap): void {
             $textBytes += strlen($sent);
             if ($textBytes > self::MAX_PROMPT_TEXT_BYTES) {
-                throw new PromptRefused(-1, 'prompt', 'a prompt may hold at most '.self::MAX_PROMPT_TEXT_BYTES.' bytes of text');
+                throw $overCap();
             }
         };
         foreach ($blocks as $index => $block) {
@@ -201,6 +202,11 @@ final class Prompt
                 if (! mb_check_encoding($field, 'UTF-8')) {
                     throw new PromptRefused($index, self::describe($s), 'it is not valid UTF-8');
                 }
+            }
+            // The frame only grows a file (escaping, the rule line, the tags), so a file whose raw fields already
+            // break the cap gets the cap's refusal here, before hashing, escaping or framing copies it.
+            if ($textBytes + strlen($uri) + strlen($mime ?? '') + strlen($text) > self::MAX_PROMPT_TEXT_BYTES) {
+                throw $overCap();
             }
             $tag = self::tagFor($key, $uri, $mime, $text);
             $framed = self::frame($uri, $mime, $text, $tag);

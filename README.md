@@ -17,7 +17,7 @@ automatic service-provider discovery and an artisan command are not included.
 composer require particle-academy/prism-acp
 ```
 
-Requires PHP 8.2 or newer, `ext-ctype`, `ext-json`, `ext-mbstring`, Windows with the .NET Framework 4 C# compiler, and an installed,
+Requires PHP 8.2 or newer, `ext-ctype`, `ext-intl`, `ext-json`, `ext-mbstring`, Windows with the .NET Framework 4 C# compiler, and an installed,
 Claude or Codex CLI. The shipped command uses its signed-in subscription; embedders can supply API keys as shown below.
 The supervisor is compiled locally from the included C# source and hash-checked on every
 launch. Node is needed only if the chosen installation is an npm shim; it is not a PHP runtime dependency.
