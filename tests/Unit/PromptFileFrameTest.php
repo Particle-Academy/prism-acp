@@ -849,6 +849,7 @@ describe('a text PCRE cannot finish reading is refused, never read as clean', fu
                 'project, text file' => PromptRefused::class.': prompt refused (prompt): its text could not be checked',
                 'unassigned' => PromptRefused::class.': prompt refused at block 1 (text): its text could not be checked',
                 'header' => PromptRefused::class.': prompt refused (prompt): its text could not be checked',
+                'no file framed' => 'sent',
             ])
             ->and(ClaudeDriver::promptLine([textBlock('plain ascii text')]))->toBeString();
     });
